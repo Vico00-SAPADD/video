@@ -33,7 +33,8 @@ SCENE = [
 
 # Voci registrate (montaggio/voci/originali): (file, inizio parlato, fine parlato) in secondi.
 VOCI_DIR = os.path.join(ROOT, "montaggio", "voci", "originali")
-VOCI_LEI = [("lei_1.m4a", 0.90, 2.65), ("lei_2.m4a", 0.80, 2.58), ("lei_3.m4a", 0.93, 2.84)]
+# (le registrazioni di lei sono state fatte in ordine inverso rispetto al copione)
+VOCI_LEI = [("lei_3.m4a", 0.93, 2.84), ("lei_2.m4a", 0.80, 2.58), ("lei_1.m4a", 0.90, 2.65)]
 # Il cane: tutte le battute in cane_tutte.m4a, nell'ordine di VOCE_CANE.md
 VOCI_CANE = [("cane_tutte.m4a", a, b) for a, b in [
     (1.65, 3.40), (4.12, 5.82), (6.17, 8.22), (8.40, 10.62), (11.16, 12.82),
@@ -44,6 +45,9 @@ VOCI_CANE = [("cane_tutte.m4a", a, b) for a, b in [
 ]]
 PITCH_CANE = 1.35    # voce del cane più acuta (~+5 semitoni), stessa velocità
 OUT_VOCE = os.path.join(ROOT, "montaggio", "cane_tapis_roulant_voce.mp4")
+
+SCRITTE_IN_BASSO = False   # True per mostrare le battute scritte sotto il video
+AUDIO_ORIGINALE = 0.0      # volume dell'audio del video originale nella versione con le voci
 
 W, H = 1080, 1920
 VID_H = 810          # riquadro centrale 4:3 (1080x810)
@@ -79,7 +83,7 @@ def render_scene(i, start, dur, lines, times, tmp):
                      .replace("box=1", "box=0") + ":borderw=4:bordercolor=black")
     # ogni scritta compare quando parte la sua voce
     y = VID_Y + VID_H + 60
-    for k, (chi, testo) in enumerate(lines):
+    for k, (chi, testo) in enumerate(lines if SCRITTE_IN_BASSO else []):
         label = "LEI: " if chi == "LEI" else "CANE: "
         box = "white@0.92" if chi == "LEI" else "0xFFD84D@0.95"
         enable = f"gte(t,{times[k]:.2f})"
@@ -135,8 +139,13 @@ def mix_voci(video, clips, out):
     n = len(clips)
     filt.append("".join(f"[v{i}]" for i in range(1, n + 1)) +
                 f"amix=inputs={n}:normalize=0,dynaudnorm=f=150:g=7,volume=1.6,asplit[voce][sc]")
-    filt.append("[0:a][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck]")
-    filt.append("[duck][voce]amix=inputs=2:normalize=0,alimiter=limit=0.95[a]")
+    if AUDIO_ORIGINALE > 0:
+        filt.append(f"[0:a]volume={AUDIO_ORIGINALE}[bg]")
+        filt.append("[bg][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck]")
+        filt.append("[duck][voce]amix=inputs=2:normalize=0,alimiter=limit=0.95[a]")
+    else:
+        filt.append("[sc]anullsink")
+        filt.append("[voce]alimiter=limit=0.95,apad[a]")
     subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filt),
                     "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                     "-shortest", "-movflags", "+faststart", out], check=True)
