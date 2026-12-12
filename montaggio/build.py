@@ -31,6 +31,20 @@ SCENE = [
     (212.0, 218.5, [("IO", "Allenamento finito."), ("IO", "Ci vediamo l'anno prossimo.")]),
 ]
 
+# Voci registrate (montaggio/voci/originali): (file, inizio parlato, fine parlato) in secondi.
+VOCI_DIR = os.path.join(ROOT, "montaggio", "voci", "originali")
+VOCI_LEI = [("lei_1.m4a", 0.90, 2.65), ("lei_2.m4a", 0.80, 2.58), ("lei_3.m4a", 0.93, 2.84)]
+# Il cane: tutte le battute in cane_tutte.m4a, nell'ordine di VOCE_CANE.md
+VOCI_CANE = [("cane_tutte.m4a", a, b) for a, b in [
+    (1.65, 3.40), (4.12, 5.82), (6.17, 8.22), (8.40, 10.62), (11.16, 12.82),
+    (12.98, 14.84), (15.83, 16.75), (17.52, 18.88), (20.05, 22.47),
+    (23.17, 26.08),  # "Questo invece è un biscotto..." (con pausa interna)
+    (26.79, 27.86), (28.26, 29.77), (30.10, 31.13), (31.66, 32.62),
+    (33.01, 34.50), (34.84, 36.44), (36.92, 38.44), (39.18, 40.46), (41.02, 42.46),
+]]
+PITCH_CANE = 1.35    # voce del cane più acuta (~+5 semitoni), stessa velocità
+OUT_VOCE = os.path.join(ROOT, "montaggio", "cane_tapis_roulant_voce.mp4")
+
 W, H = 1080, 1920
 VID_H = 810          # riquadro centrale 4:3 (1080x810)
 VID_Y = (H - VID_H) // 2
@@ -49,8 +63,7 @@ def drawtext(textfile, size, color, box, y, enable=None):
     return s
 
 
-def render_scene(i, start, end, lines, tmp):
-    dur = end - start
+def render_scene(i, start, dur, lines, times, tmp):
     filters = [
         f"[0:v]split[a][b]",
         f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:3,eq=brightness=-0.12[bg]",
@@ -64,13 +77,12 @@ def render_scene(i, start, end, lines, tmp):
             f.write(riga)
         chain.append(drawtext(tf, 64, "white", "black@0.0", 250 + j * 90)
                      .replace("box=1", "box=0") + ":borderw=4:bordercolor=black")
-    # prima battuta: dall'inizio, seconda: da metà scena
-    half = dur * 0.45
+    # ogni scritta compare quando parte la sua voce
     y = VID_Y + VID_H + 60
     for k, (chi, testo) in enumerate(lines):
         label = "LEI: " if chi == "LEI" else "CANE: "
         box = "white@0.92" if chi == "LEI" else "0xFFD84D@0.95"
-        enable = None if k == 0 else f"gte(t,{half:.2f})"
+        enable = f"gte(t,{times[k]:.2f})"
         for r, riga in enumerate(textwrap.wrap(label + testo, 24)):
             p = os.path.join(tmp, f"s{i}_{k}_{r}.txt")
             with open(p, "w") as f:
@@ -79,7 +91,7 @@ def render_scene(i, start, end, lines, tmp):
             y += 92
         y += 40
     vf = ";".join(filters) + "," + ",".join(chain) + ",fps=30,format=yuv420p[v]"
-    afade = f"volume=0.6,afade=t=in:d=0.15,afade=t=out:st={dur-0.2:.2f}:d=0.2[a]"
+    afade = f"volume=0.7,afade=t=in:d=0.15,afade=t=out:st={dur-0.2:.2f}:d=0.2[a]"
     out = os.path.join(tmp, f"scene{i:02d}.mp4")
     subprocess.run([
         "ffmpeg", "-v", "error", "-y", "-ss", str(start), "-t", str(dur), "-i", SRC,
@@ -90,15 +102,62 @@ def render_scene(i, start, end, lines, tmp):
     return out
 
 
+def piano():
+    """Assegna a ogni battuta la sua voce e calcola i tempi: la scritta parte con la voce,
+    la seconda battuta parte dopo la fine della prima, e la scena si allunga se serve."""
+    lei, cane = iter(VOCI_LEI), iter(VOCI_CANE)
+    scene, t_abs = [], 0.0
+    for s0, e0, lines in SCENE:
+        voci = [next(lei) if chi == "LEI" else next(cane) for chi, _ in lines]
+        times, t = [], 0.35
+        for k, (f, a, b) in enumerate(voci):
+            if k > 0:
+                t = max(t, (e0 - s0) * 0.4)
+            times.append(t)
+            t += (b - a) + 0.35
+        dur = max(e0 - s0, t + 0.3)
+        clips = [(chi, f, a, b, t_abs + tk) for (chi, _), (f, a, b), tk in zip(lines, voci, times)]
+        scene.append((s0, dur, lines, times, clips))
+        t_abs += dur
+    return scene
+
+
+def mix_voci(video, clips, out):
+    inputs, filt = ["-i", video], []
+    for i, (chi, f, a, b, at) in enumerate(clips, start=1):
+        inputs += ["-i", os.path.join(VOCI_DIR, f)]
+        ms = int(at * 1000)
+        pitch = f"rubberband=pitch={PITCH_CANE}:formant=shifted," if chi == "IO" else ""
+        filt.append(
+            f"[{i}:a]atrim={a}:{b},asetpts=PTS-STARTPTS,aresample=48000,{pitch}"
+            f"aformat=channel_layouts=stereo,highpass=f=90,"
+            f"afade=t=in:d=0.04,afade=t=out:st={b - a - 0.06:.2f}:d=0.06,adelay={ms}|{ms}[v{i}]")
+    n = len(clips)
+    filt.append("".join(f"[v{i}]" for i in range(1, n + 1)) +
+                f"amix=inputs={n}:normalize=0,dynaudnorm=f=150:g=7,volume=1.6,asplit[voce][sc]")
+    filt.append("[0:a][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck]")
+    filt.append("[duck][voce]amix=inputs=2:normalize=0,alimiter=limit=0.95[a]")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filt),
+                    "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    "-shortest", "-movflags", "+faststart", out], check=True)
+
+
 def main():
+    scene = piano()
     with tempfile.TemporaryDirectory() as tmp:
-        parts = [render_scene(i, s, e, l, tmp) for i, (s, e, l) in enumerate(SCENE)]
+        parts = [render_scene(i, s0, dur, l, tm, tmp) for i, (s0, dur, l, tm, _) in enumerate(scene)]
         lst = os.path.join(tmp, "list.txt")
         with open(lst, "w") as f:
             f.writelines(f"file '{p}'\n" for p in parts)
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst,
                         "-c", "copy", "-movflags", "+faststart", OUT], check=True)
     print("Creato:", OUT)
+    clips = [c for *_, cl in scene for c in cl]
+    if all(os.path.exists(os.path.join(VOCI_DIR, c[1])) for c in clips):
+        mix_voci(OUT, clips, OUT_VOCE)
+        for chi, f, a, b, at in clips:
+            print(f"{at:6.2f}s  {chi:3} {f} [{a}-{b}]")
+        print("Creato:", OUT_VOCE)
 
 
 if __name__ == "__main__":
